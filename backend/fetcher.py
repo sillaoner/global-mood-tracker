@@ -1,0 +1,353 @@
+from __future__ import annotations
+
+import asyncio
+import os
+import ssl
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from typing import Any
+from urllib.parse import quote_plus
+
+import feedparser
+
+
+@dataclass(frozen=True)
+class FeedSource:
+    source: str
+    country_code: str
+    country_name: str
+    url: str
+    fallback_urls: tuple[str, ...] = field(default_factory=tuple)
+
+
+def _google_news_urls(country_code: str, country_name: str) -> tuple[str, str]:
+    cc = country_code.upper()
+    locale = "en-US"
+    ceid = f"{cc}:en"
+    geo_url = f"https://news.google.com/rss?hl={locale}&gl={cc}&ceid={ceid}"
+    query = quote_plus(f"{country_name} when:1d")
+    search_url = f"https://news.google.com/rss/search?q={query}&hl={locale}&gl={cc}&ceid={ceid}"
+    return geo_url, search_url
+
+
+def _with_google_fallback(source: str, country_code: str, country_name: str, url: str) -> FeedSource:
+    return FeedSource(
+        source=source,
+        country_code=country_code,
+        country_name=country_name,
+        url=url,
+        fallback_urls=_google_news_urls(country_code, country_name),
+    )
+
+
+FEED_SOURCES: list[FeedSource] = [
+    _with_google_fallback("BBC", "GB", "United Kingdom", "http://feeds.bbci.co.uk/news/world/rss.xml"),
+    _with_google_fallback("Reuters", "US", "United States", "https://feeds.reuters.com/reuters/topNews"),
+    _with_google_fallback("Guardian", "GB", "United Kingdom", "https://www.theguardian.com/world/rss"),
+    _with_google_fallback("Deutsche Welle", "DE", "Germany", "https://rss.dw.com/rdf/rss-en-world"),
+    _with_google_fallback("France24", "FR", "France", "https://www.france24.com/en/rss"),
+    _with_google_fallback("Hurriyet Daily", "TR", "Turkey", "https://www.hurriyetdailynews.com/rss.aspx"),
+    _with_google_fallback("Japan Times", "JP", "Japan", "https://www.japantimes.co.jp/news_category/national/feed/"),
+    _with_google_fallback("Times of India", "IN", "India", "https://timesofindia.indiatimes.com/rssfeedstopstories.cms"),
+    _with_google_fallback("Agencia Brasil", "BR", "Brazil", "https://agenciabrasil.ebc.com.br/rss/ultimasnoticias/feed.rss"),
+    _with_google_fallback("ABC News AU", "AU", "Australia", "https://www.abc.net.au/news/feed/51120/rss.xml"),
+]
+
+REQUEST_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/121.0.0.0 Safari/537.36 WorldPulse/1.0"
+    ),
+    "Accept": "application/rss+xml,application/xml,text/xml;q=0.9,*/*;q=0.8",
+}
+
+FEED_TIMEOUT_SEC = max(3, int(os.getenv("FEED_TIMEOUT_SEC", "12")))
+INSECURE_SSL = os.getenv("FEED_INSECURE_SSL", "false").strip().lower() in {"1", "true", "yes"}
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _parse_published(entry: dict[str, Any]) -> str:
+    parsed = entry.get("published_parsed") or entry.get("updated_parsed")
+    if parsed:
+        try:
+            dt = datetime(*parsed[:6], tzinfo=timezone.utc)
+            return dt.isoformat().replace("+00:00", "Z")
+        except Exception:
+            pass
+
+    raw = entry.get("published") or entry.get("updated") or entry.get("pubDate")
+    if raw:
+        try:
+            dt = parsedate_to_datetime(str(raw))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        except Exception:
+            pass
+
+    return _now_iso()
+
+
+def _status_from_parsed(parsed: Any) -> int | None:
+    raw_status = getattr(parsed, "status", None)
+    if raw_status is None and isinstance(parsed, dict):
+        raw_status = parsed.get("status")
+
+    try:
+        return int(raw_status) if raw_status is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _bozo_message(parsed: Any) -> str | None:
+    exc = getattr(parsed, "bozo_exception", None)
+    if not exc:
+        return None
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _entries_from_parsed(parsed: Any) -> list[Any]:
+    entries = getattr(parsed, "entries", None)
+    if entries is None and isinstance(parsed, dict):
+        entries = parsed.get("entries")
+    return list(entries or [])
+
+
+def _build_ssl_context() -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    if INSECURE_SSL:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    return context
+
+
+def _download_feed_bytes(url: str) -> tuple[bytes, int | None]:
+    request = urllib.request.Request(url, headers=REQUEST_HEADERS)
+    context = _build_ssl_context()
+    with urllib.request.urlopen(request, timeout=FEED_TIMEOUT_SEC, context=context) as response:
+        status = getattr(response, "status", None)
+        payload = response.read()
+        return payload, status
+
+
+async def _parse_from_url(url: str) -> tuple[Any | None, int | None, str | None]:
+    try:
+        parsed = await asyncio.to_thread(
+            feedparser.parse,
+            url,
+            request_headers=REQUEST_HEADERS,
+        )
+        return parsed, _status_from_parsed(parsed), _bozo_message(parsed)
+    except Exception as exc:
+        return None, None, f"parse-url failed: {type(exc).__name__}: {exc}"
+
+
+async def _parse_from_download(url: str) -> tuple[Any | None, int | None, str | None]:
+    try:
+        payload, status = await asyncio.to_thread(_download_feed_bytes, url)
+        parsed = await asyncio.to_thread(feedparser.parse, payload)
+        bozo_message = _bozo_message(parsed)
+        return parsed, status or _status_from_parsed(parsed), bozo_message
+    except urllib.error.URLError as exc:
+        return None, None, f"download failed: URLError: {exc}"
+    except Exception as exc:
+        return None, None, f"download failed: {type(exc).__name__}: {exc}"
+
+
+def _to_headlines(entries: list[Any], feed: FeedSource, limit: int) -> list[dict[str, Any]]:
+    headlines: list[dict[str, Any]] = []
+
+    for entry in entries[:limit]:
+        title = str(entry.get("title") or "").strip()
+        url = str(entry.get("link") or "").strip()
+        if not title or not url:
+            continue
+
+        headlines.append(
+            {
+                "title": title,
+                "url": url,
+                "source": feed.source,
+                "country": feed.country_code,
+                "country_name": feed.country_name,
+                "published": _parse_published(entry),
+            }
+        )
+
+    return headlines
+
+
+async def _fetch_from_candidate(
+    feed: FeedSource,
+    url: str,
+    limit: int,
+    candidate_name: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    attempts: list[str] = []
+
+    parsed, status, err = await _parse_from_url(url)
+    if err:
+        attempts.append(f"direct: {err}")
+    entries = _entries_from_parsed(parsed)
+    headlines = _to_headlines(entries, feed, limit)
+    if headlines:
+        return headlines, {
+            "source": feed.source,
+            "country_code": feed.country_code,
+            "country_name": feed.country_name,
+            "url": url,
+            "candidate": candidate_name,
+            "headline_count": len(headlines),
+            "status": status,
+            "ok": True,
+            "method": "feedparser-url",
+            "error": err,
+        }
+    if status and status >= 400:
+        attempts.append(f"direct-status: {status}")
+
+    parsed, dl_status, dl_err = await _parse_from_download(url)
+    if dl_err:
+        attempts.append(f"download: {dl_err}")
+    entries = _entries_from_parsed(parsed)
+    headlines = _to_headlines(entries, feed, limit)
+    if headlines:
+        return headlines, {
+            "source": feed.source,
+            "country_code": feed.country_code,
+            "country_name": feed.country_name,
+            "url": url,
+            "candidate": candidate_name,
+            "headline_count": len(headlines),
+            "status": dl_status,
+            "ok": True,
+            "method": "download+feedparser",
+            "error": dl_err,
+        }
+
+    if url.startswith("http://"):
+        https_url = f"https://{url[len('http://') :]}"
+        parsed, https_status, https_err = await _parse_from_url(https_url)
+        if https_err:
+            attempts.append(f"https-upgrade: {https_err}")
+        entries = _entries_from_parsed(parsed)
+        headlines = _to_headlines(entries, feed, limit)
+        if headlines:
+            return headlines, {
+                "source": feed.source,
+                "country_code": feed.country_code,
+                "country_name": feed.country_name,
+                "url": https_url,
+                "candidate": f"{candidate_name}-https-upgrade",
+                "headline_count": len(headlines),
+                "status": https_status,
+                "ok": True,
+                "method": "https-upgrade",
+                "error": https_err,
+            }
+        if https_status and https_status >= 400:
+            attempts.append(f"https-status: {https_status}")
+
+    return [], {
+        "source": feed.source,
+        "country_code": feed.country_code,
+        "country_name": feed.country_name,
+        "url": url,
+        "candidate": candidate_name,
+        "headline_count": 0,
+        "status": dl_status if dl_status is not None else status,
+        "ok": False,
+        "method": "failed",
+        "error": "; ".join(attempts)[:1000] if attempts else "No entries returned",
+    }
+
+
+async def fetch_country_headlines(
+    feed: FeedSource,
+    limit: int = 20,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    candidates = [("primary", feed.url)] + [
+        (f"fallback-{idx + 1}", url)
+        for idx, url in enumerate(feed.fallback_urls)
+    ]
+
+    reports: list[dict[str, Any]] = []
+    for candidate_name, candidate_url in candidates:
+        headlines, report = await _fetch_from_candidate(feed, candidate_url, limit, candidate_name)
+        reports.append(report)
+        if headlines:
+            report["attempted_candidates"] = [r.get("candidate") for r in reports]
+            report["tried_urls"] = [r.get("url") for r in reports]
+            report["fallback_used"] = candidate_name != "primary"
+            return headlines, report
+
+    last_report = reports[-1] if reports else None
+    error_join = " | ".join(
+        f"{r.get('candidate')}: {r.get('error') or 'empty'}"
+        for r in reports
+    )[:2000]
+
+    return [], {
+        "source": feed.source,
+        "country_code": feed.country_code,
+        "country_name": feed.country_name,
+        "url": feed.url,
+        "candidate": "none",
+        "headline_count": 0,
+        "status": last_report.get("status") if last_report else None,
+        "ok": False,
+        "method": "failed-all-candidates",
+        "error": error_join or "No candidates",
+        "attempted_candidates": [r.get("candidate") for r in reports],
+        "tried_urls": [r.get("url") for r in reports],
+        "fallback_used": False,
+    }
+
+
+async def fetch_all_headlines(limit_per_feed: int = 20) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    tasks = [fetch_country_headlines(feed, limit=limit_per_feed) for feed in FEED_SOURCES]
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    all_items: list[dict[str, Any]] = []
+    source_statuses: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+
+    for feed, result in zip(FEED_SOURCES, results):
+        if isinstance(result, Exception):
+            source_statuses.append(
+                {
+                    "source": feed.source,
+                    "country_code": feed.country_code,
+                    "country_name": feed.country_name,
+                    "url": feed.url,
+                    "candidate": "exception",
+                    "headline_count": 0,
+                    "status": None,
+                    "ok": False,
+                    "method": "exception",
+                    "error": f"Unhandled error: {type(result).__name__}: {result}",
+                    "attempted_candidates": [],
+                    "tried_urls": [],
+                    "fallback_used": False,
+                }
+            )
+            continue
+
+        headlines, report = result
+        source_statuses.append(report)
+
+        for item in headlines:
+            url = item.get("url")
+            if not url or url in seen_urls:
+                continue
+            seen_urls.add(url)
+            all_items.append(item)
+
+    return all_items, source_statuses
