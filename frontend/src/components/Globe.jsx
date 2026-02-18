@@ -5,6 +5,27 @@ import { SENTIMENT_COLORS } from '../utils/sentiment';
 const WORLD_GEOJSON =
   'https://raw.githubusercontent.com/vasturiano/react-globe.gl/master/example/datasets/ne_110m_admin_0_countries.geojson';
 
+async function fetchJsonOrThrow(url) {
+  const response = await fetch(url, {
+    headers: {
+      Accept: 'application/json'
+    }
+  });
+
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  const isJson = contentType.includes('application/json') || contentType.includes('application/geo+json');
+
+  if (!response.ok) {
+    throw new Error(`GeoJSON request failed (${response.status})`);
+  }
+
+  if (!isJson) {
+    throw new Error(`GeoJSON request returned non-JSON content-type: ${contentType || 'unknown'}`);
+  }
+
+  return response.json();
+}
+
 function hexToRgba(hex, alpha) {
   const value = hex.replace('#', '');
   const intValue = Number.parseInt(value, 16);
@@ -57,8 +78,7 @@ export default function GlobeView({ countries = [], onCountrySelect, loading = f
     let active = true;
     setGeoLoading(true);
 
-    fetch(WORLD_GEOJSON)
-      .then((response) => response.json())
+    fetchJsonOrThrow(WORLD_GEOJSON)
       .then((geoJson) => {
         if (!active) return;
         setPolygons(geoJson.features || []);

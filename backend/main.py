@@ -8,8 +8,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 try:
     from .analyzer import label_from_score, score_texts
@@ -46,6 +49,32 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _json_error(status_code: int, path: str, detail: Any) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "status_code": status_code,
+            "path": path,
+            "detail": detail,
+        },
+    )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    return _json_error(exc.status_code, request.url.path, exc.detail)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    return _json_error(422, request.url.path, exc.errors())
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, _: Exception) -> JSONResponse:
+    return _json_error(500, request.url.path, "Internal Server Error")
 
 
 def _now_iso() -> str:
@@ -302,3 +331,17 @@ async def health() -> dict[str, Any]:
         "source_ok": ok_count,
         "source_total": len(statuses),
     }
+
+
+@app.get("/api")
+async def api_root() -> dict[str, Any]:
+    return {
+        "name": "Global Mood Tracker API",
+        "version": app.version,
+        "endpoints": ["/api/global-mood", "/api/countries", "/api/country/{country_code}", "/api/source-health", "/api/health"],
+    }
+
+
+@app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
+async def api_not_found(path: str) -> JSONResponse:
+    return _json_error(404, f"/api/{path}", "API route not found")
