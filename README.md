@@ -138,3 +138,4 @@ Copy `.env.example` and customize as needed:
 - Frontend polls backend every 5 minutes.
 - If transformer model cannot run, sentiment scoring falls back to VADER automatically.
 - If all live feeds fail (DNS/network), backend serves bundled fallback headlines and reports it in health endpoints.
+# global-mood-tracker
