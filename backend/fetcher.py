@@ -5,7 +5,7 @@ import os
 import ssl
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -15,46 +15,113 @@ import feedparser
 
 
 @dataclass(frozen=True)
+class FeedCandidate:
+    name: str
+    url: str
+    source_label: str
+
+
+@dataclass(frozen=True)
 class FeedSource:
-    source: str
     country_code: str
     country_name: str
-    url: str
-    fallback_urls: tuple[str, ...] = field(default_factory=tuple)
+    candidates: tuple[FeedCandidate, ...]
 
 
-def _google_news_urls(country_code: str, country_name: str) -> tuple[str, str]:
-    cc = country_code.upper()
-    locale = "en-US"
-    ceid = f"{cc}:en"
-    geo_url = f"https://news.google.com/rss?hl={locale}&gl={cc}&ceid={ceid}"
-    query = quote_plus(f"{country_name} when:1d")
-    search_url = f"https://news.google.com/rss/search?q={query}&hl={locale}&gl={cc}&ceid={ceid}"
-    return geo_url, search_url
+COUNTRY_PROFILES: tuple[tuple[str, str], ...] = (
+    ("US", "United States"),
+    ("CA", "Canada"),
+    ("MX", "Mexico"),
+    ("BR", "Brazil"),
+    ("AR", "Argentina"),
+    ("CL", "Chile"),
+    ("CO", "Colombia"),
+    ("PE", "Peru"),
+    ("GB", "United Kingdom"),
+    ("IE", "Ireland"),
+    ("FR", "France"),
+    ("DE", "Germany"),
+    ("ES", "Spain"),
+    ("IT", "Italy"),
+    ("NL", "Netherlands"),
+    ("BE", "Belgium"),
+    ("CH", "Switzerland"),
+    ("SE", "Sweden"),
+    ("NO", "Norway"),
+    ("DK", "Denmark"),
+    ("FI", "Finland"),
+    ("PL", "Poland"),
+    ("RO", "Romania"),
+    ("CZ", "Czechia"),
+    ("HU", "Hungary"),
+    ("PT", "Portugal"),
+    ("GR", "Greece"),
+    ("TR", "Turkey"),
+    ("UA", "Ukraine"),
+    ("RU", "Russia"),
+    ("IL", "Israel"),
+    ("AE", "United Arab Emirates"),
+    ("SA", "Saudi Arabia"),
+    ("EG", "Egypt"),
+    ("MA", "Morocco"),
+    ("NG", "Nigeria"),
+    ("KE", "Kenya"),
+    ("GH", "Ghana"),
+    ("ZA", "South Africa"),
+    ("IN", "India"),
+    ("PK", "Pakistan"),
+    ("BD", "Bangladesh"),
+    ("CN", "China"),
+    ("JP", "Japan"),
+    ("KR", "South Korea"),
+    ("TW", "Taiwan"),
+    ("HK", "Hong Kong"),
+    ("ID", "Indonesia"),
+    ("MY", "Malaysia"),
+    ("SG", "Singapore"),
+    ("TH", "Thailand"),
+    ("VN", "Vietnam"),
+    ("PH", "Philippines"),
+    ("AU", "Australia"),
+    ("NZ", "New Zealand"),
+)
 
-
-def _with_google_fallback(source: str, country_code: str, country_name: str, url: str) -> FeedSource:
-    return FeedSource(
-        source=source,
-        country_code=country_code,
-        country_name=country_name,
-        url=url,
-        fallback_urls=_google_news_urls(country_code, country_name),
-    )
-
-
-FEED_SOURCES: list[FeedSource] = [
-    _with_google_fallback("BBC", "GB", "United Kingdom", "http://feeds.bbci.co.uk/news/world/rss.xml"),
-    _with_google_fallback("Reuters", "US", "United States", "https://feeds.reuters.com/reuters/topNews"),
-    _with_google_fallback("Guardian", "GB", "United Kingdom", "https://www.theguardian.com/world/rss"),
-    _with_google_fallback("Deutsche Welle", "DE", "Germany", "https://rss.dw.com/rdf/rss-en-world"),
-    _with_google_fallback("France24", "FR", "France", "https://www.france24.com/en/rss"),
-    _with_google_fallback("Hurriyet Daily", "TR", "Turkey", "https://www.hurriyetdailynews.com/rss.aspx"),
-    _with_google_fallback("Japan Times", "JP", "Japan", "https://www.japantimes.co.jp/news_category/national/feed/"),
-    _with_google_fallback("Times of India", "IN", "India", "https://timesofindia.indiatimes.com/rssfeedstopstories.cms"),
-    _with_google_fallback("Agencia Brasil", "BR", "Brazil", "https://agenciabrasil.ebc.com.br/rss/ultimasnoticias/feed.rss"),
-    _with_google_fallback("ABC News AU", "AU", "Australia", "https://www.abc.net.au/news/feed/51120/rss.xml"),
-]
+DIRECT_FEEDS_BY_COUNTRY: dict[str, tuple[tuple[str, str], ...]] = {
+    "GB": (
+        ("BBC", "http://feeds.bbci.co.uk/news/world/rss.xml"),
+        ("Guardian", "https://www.theguardian.com/world/rss"),
+    ),
+    "US": (
+        ("Reuters", "https://feeds.reuters.com/reuters/topNews"),
+    ),
+    "DE": (
+        ("Deutsche Welle", "https://rss.dw.com/rdf/rss-en-world"),
+    ),
+    "FR": (
+        ("France24", "https://www.france24.com/en/rss"),
+    ),
+    "TR": (
+        ("Hurriyet Daily", "https://www.hurriyetdailynews.com/rss.aspx"),
+    ),
+    "JP": (
+        ("Japan Times", "https://www.japantimes.co.jp/news_category/national/feed/"),
+    ),
+    "IN": (
+        ("Times of India", "https://timesofindia.indiatimes.com/rssfeedstopstories.cms"),
+    ),
+    "BR": (
+        ("Agencia Brasil", "https://agenciabrasil.ebc.com.br/rss/ultimasnoticias/feed.rss"),
+    ),
+    "AU": (
+        ("ABC News AU", "https://www.abc.net.au/news/feed/51120/rss.xml"),
+    ),
+    "CA": (
+        ("CBC", "https://www.cbc.ca/webfeed/rss/rss-world"),
+    ),
+    "NZ": (
+        ("RNZ", "https://www.rnz.co.nz/rss/world.xml"),
+    ),
+}
 
 REQUEST_HEADERS = {
     "User-Agent": (
@@ -65,12 +132,63 @@ REQUEST_HEADERS = {
     "Accept": "application/rss+xml,application/xml,text/xml;q=0.9,*/*;q=0.8",
 }
 
-FEED_TIMEOUT_SEC = max(3, int(os.getenv("FEED_TIMEOUT_SEC", "12")))
+FEED_TIMEOUT_SEC = max(3, int(os.getenv("FEED_TIMEOUT_SEC", "10")))
 INSECURE_SSL = os.getenv("FEED_INSECURE_SSL", "false").strip().lower() in {"1", "true", "yes"}
+
+
+def _max_countries() -> int:
+    try:
+        return max(1, int(os.getenv("FEED_MAX_COUNTRIES", "60")))
+    except ValueError:
+        return 60
+
+
+def _selected_country_codes() -> set[str]:
+    raw = os.getenv("FEED_COUNTRIES", "").strip()
+    if not raw:
+        return set()
+    return {part.strip().upper() for part in raw.split(",") if part.strip()}
 
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _google_locale(country_code: str) -> str:
+    preferred = {
+        "BR": "pt-BR",
+        "FR": "fr-FR",
+        "DE": "de-DE",
+        "ES": "es-ES",
+        "IT": "it-IT",
+        "TR": "tr-TR",
+        "JP": "ja-JP",
+        "KR": "ko-KR",
+        "CN": "zh-CN",
+        "TW": "zh-TW",
+        "HK": "zh-HK",
+        "IN": "en-IN",
+        "AE": "ar-AE",
+        "SA": "ar-SA",
+        "EG": "ar-EG",
+        "RU": "ru-RU",
+    }
+    return preferred.get(country_code.upper(), "en-US")
+
+
+def _google_news_urls(country_code: str, country_name: str) -> tuple[str, str, str]:
+    cc = country_code.upper()
+    locale = _google_locale(cc)
+    ceid = f"{cc}:en"
+    top_url = f"https://news.google.com/rss?hl={locale}&gl={cc}&ceid={ceid}"
+
+    query_country = quote_plus(f"{country_name} when:1d")
+    search_country_url = f"https://news.google.com/rss/search?q={query_country}&hl={locale}&gl={cc}&ceid={ceid}"
+
+    query_world = quote_plus("world news when:1d")
+    world_url = f"https://news.google.com/rss/search?q={query_world}&hl={locale}&gl={cc}&ceid={ceid}"
+
+    return top_url, search_country_url, world_url
 
 
 def _parse_published(entry: dict[str, Any]) -> str:
@@ -137,6 +255,89 @@ def _download_feed_bytes(url: str) -> tuple[bytes, int | None]:
         return payload, status
 
 
+def _dedupe_candidates(candidates: list[FeedCandidate]) -> tuple[FeedCandidate, ...]:
+    seen_urls: set[str] = set()
+    unique: list[FeedCandidate] = []
+    for item in candidates:
+        if item.url in seen_urls:
+            continue
+        seen_urls.add(item.url)
+        unique.append(item)
+    return tuple(unique)
+
+
+def _slugify(value: str) -> str:
+    return value.strip().lower().replace(" ", "-")
+
+
+def _build_feed_sources() -> tuple[FeedSource, ...]:
+    selected_codes = _selected_country_codes()
+    max_countries = _max_countries()
+
+    sources: list[FeedSource] = []
+    for country_code, country_name in COUNTRY_PROFILES:
+        if selected_codes and country_code not in selected_codes:
+            continue
+
+        google_top_url, google_search_url, google_world_url = _google_news_urls(country_code, country_name)
+
+        candidates: list[FeedCandidate] = [
+            FeedCandidate(name="google-top", url=google_top_url, source_label="Google News"),
+            FeedCandidate(name="google-search-country", url=google_search_url, source_label="Google News"),
+            FeedCandidate(name="google-search-world", url=google_world_url, source_label="Google News"),
+        ]
+
+        for direct_label, direct_url in DIRECT_FEEDS_BY_COUNTRY.get(country_code, ()):
+            candidate_name = f"direct-{_slugify(direct_label)}"
+            candidates.append(
+                FeedCandidate(name=candidate_name, url=direct_url, source_label=direct_label)
+            )
+
+        sources.append(
+            FeedSource(
+                country_code=country_code,
+                country_name=country_name,
+                candidates=_dedupe_candidates(candidates),
+            )
+        )
+
+        if len(sources) >= max_countries:
+            break
+
+    return tuple(sources)
+
+
+FEED_SOURCES: tuple[FeedSource, ...] = _build_feed_sources()
+
+
+def _to_headlines(
+    entries: list[Any],
+    feed: FeedSource,
+    source_label: str,
+    limit: int,
+) -> list[dict[str, Any]]:
+    headlines: list[dict[str, Any]] = []
+
+    for entry in entries[:limit]:
+        title = str(entry.get("title") or "").strip()
+        url = str(entry.get("link") or "").strip()
+        if not title or not url:
+            continue
+
+        headlines.append(
+            {
+                "title": title,
+                "url": url,
+                "source": source_label,
+                "country": feed.country_code,
+                "country_name": feed.country_name,
+                "published": _parse_published(entry),
+            }
+        )
+
+    return headlines
+
+
 async def _parse_from_url(url: str) -> tuple[Any | None, int | None, str | None]:
     try:
         parsed = await asyncio.to_thread(
@@ -161,70 +362,49 @@ async def _parse_from_download(url: str) -> tuple[Any | None, int | None, str | 
         return None, None, f"download failed: {type(exc).__name__}: {exc}"
 
 
-def _to_headlines(entries: list[Any], feed: FeedSource, limit: int) -> list[dict[str, Any]]:
-    headlines: list[dict[str, Any]] = []
-
-    for entry in entries[:limit]:
-        title = str(entry.get("title") or "").strip()
-        url = str(entry.get("link") or "").strip()
-        if not title or not url:
-            continue
-
-        headlines.append(
-            {
-                "title": title,
-                "url": url,
-                "source": feed.source,
-                "country": feed.country_code,
-                "country_name": feed.country_name,
-                "published": _parse_published(entry),
-            }
-        )
-
-    return headlines
-
-
 async def _fetch_from_candidate(
     feed: FeedSource,
-    url: str,
+    candidate: FeedCandidate,
     limit: int,
-    candidate_name: str,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     attempts: list[str] = []
 
-    parsed, status, err = await _parse_from_url(url)
+    parsed, status, err = await _parse_from_url(candidate.url)
     if err:
         attempts.append(f"direct: {err}")
+
     entries = _entries_from_parsed(parsed)
-    headlines = _to_headlines(entries, feed, limit)
+    headlines = _to_headlines(entries, feed, candidate.source_label, limit)
     if headlines:
         return headlines, {
-            "source": feed.source,
+            "source": candidate.source_label,
             "country_code": feed.country_code,
             "country_name": feed.country_name,
-            "url": url,
-            "candidate": candidate_name,
+            "url": candidate.url,
+            "candidate": candidate.name,
             "headline_count": len(headlines),
             "status": status,
             "ok": True,
             "method": "feedparser-url",
             "error": err,
         }
+
     if status and status >= 400:
         attempts.append(f"direct-status: {status}")
 
-    parsed, dl_status, dl_err = await _parse_from_download(url)
+    parsed, dl_status, dl_err = await _parse_from_download(candidate.url)
     if dl_err:
         attempts.append(f"download: {dl_err}")
+
     entries = _entries_from_parsed(parsed)
-    headlines = _to_headlines(entries, feed, limit)
+    headlines = _to_headlines(entries, feed, candidate.source_label, limit)
     if headlines:
         return headlines, {
-            "source": feed.source,
+            "source": candidate.source_label,
             "country_code": feed.country_code,
             "country_name": feed.country_name,
-            "url": url,
-            "candidate": candidate_name,
+            "url": candidate.url,
+            "candidate": candidate.name,
             "headline_count": len(headlines),
             "status": dl_status,
             "ok": True,
@@ -232,35 +412,37 @@ async def _fetch_from_candidate(
             "error": dl_err,
         }
 
-    if url.startswith("http://"):
-        https_url = f"https://{url[len('http://') :]}"
+    if candidate.url.startswith("http://"):
+        https_url = f"https://{candidate.url[len('http://') :]}"
         parsed, https_status, https_err = await _parse_from_url(https_url)
         if https_err:
             attempts.append(f"https-upgrade: {https_err}")
+
         entries = _entries_from_parsed(parsed)
-        headlines = _to_headlines(entries, feed, limit)
+        headlines = _to_headlines(entries, feed, candidate.source_label, limit)
         if headlines:
             return headlines, {
-                "source": feed.source,
+                "source": candidate.source_label,
                 "country_code": feed.country_code,
                 "country_name": feed.country_name,
                 "url": https_url,
-                "candidate": f"{candidate_name}-https-upgrade",
+                "candidate": f"{candidate.name}-https-upgrade",
                 "headline_count": len(headlines),
                 "status": https_status,
                 "ok": True,
                 "method": "https-upgrade",
                 "error": https_err,
             }
+
         if https_status and https_status >= 400:
             attempts.append(f"https-status: {https_status}")
 
     return [], {
-        "source": feed.source,
+        "source": candidate.source_label,
         "country_code": feed.country_code,
         "country_name": feed.country_name,
-        "url": url,
-        "candidate": candidate_name,
+        "url": candidate.url,
+        "candidate": candidate.name,
         "headline_count": 0,
         "status": dl_status if dl_status is not None else status,
         "ok": False,
@@ -273,40 +455,37 @@ async def fetch_country_headlines(
     feed: FeedSource,
     limit: int = 20,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    candidates = [("primary", feed.url)] + [
-        (f"fallback-{idx + 1}", url)
-        for idx, url in enumerate(feed.fallback_urls)
-    ]
-
     reports: list[dict[str, Any]] = []
-    for candidate_name, candidate_url in candidates:
-        headlines, report = await _fetch_from_candidate(feed, candidate_url, limit, candidate_name)
+
+    for candidate in feed.candidates:
+        headlines, report = await _fetch_from_candidate(feed, candidate, limit)
         reports.append(report)
+
         if headlines:
-            report["attempted_candidates"] = [r.get("candidate") for r in reports]
-            report["tried_urls"] = [r.get("url") for r in reports]
-            report["fallback_used"] = candidate_name != "primary"
+            report["attempted_candidates"] = [item.get("candidate") for item in reports]
+            report["tried_urls"] = [item.get("url") for item in reports]
+            report["fallback_used"] = candidate.name != "google-top"
             return headlines, report
 
     last_report = reports[-1] if reports else None
-    error_join = " | ".join(
-        f"{r.get('candidate')}: {r.get('error') or 'empty'}"
-        for r in reports
-    )[:2000]
+    joined_error = " | ".join(
+        f"{item.get('candidate')}: {item.get('error') or 'empty'}"
+        for item in reports
+    )[:2500]
 
     return [], {
-        "source": feed.source,
+        "source": "Google News",
         "country_code": feed.country_code,
         "country_name": feed.country_name,
-        "url": feed.url,
+        "url": feed.candidates[0].url if feed.candidates else "",
         "candidate": "none",
         "headline_count": 0,
         "status": last_report.get("status") if last_report else None,
         "ok": False,
         "method": "failed-all-candidates",
-        "error": error_join or "No candidates",
-        "attempted_candidates": [r.get("candidate") for r in reports],
-        "tried_urls": [r.get("url") for r in reports],
+        "error": joined_error or "No candidates",
+        "attempted_candidates": [item.get("candidate") for item in reports],
+        "tried_urls": [item.get("url") for item in reports],
         "fallback_used": False,
     }
 
@@ -323,10 +502,10 @@ async def fetch_all_headlines(limit_per_feed: int = 20) -> tuple[list[dict[str, 
         if isinstance(result, Exception):
             source_statuses.append(
                 {
-                    "source": feed.source,
+                    "source": "Google News",
                     "country_code": feed.country_code,
                     "country_name": feed.country_name,
-                    "url": feed.url,
+                    "url": feed.candidates[0].url if feed.candidates else "",
                     "candidate": "exception",
                     "headline_count": 0,
                     "status": None,
@@ -349,5 +528,8 @@ async def fetch_all_headlines(limit_per_feed: int = 20) -> tuple[list[dict[str, 
                 continue
             seen_urls.add(url)
             all_items.append(item)
+
+    # Keep newest headlines first before sentiment stage.
+    all_items.sort(key=lambda item: item.get("published", ""), reverse=True)
 
     return all_items, source_statuses

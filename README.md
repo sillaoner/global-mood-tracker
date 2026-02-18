@@ -85,7 +85,7 @@ Netlify free plan is ideal for the frontend. FastAPI backend should run on a Pyt
    - `https://<render-service>.onrender.com/api/source-health`
 5. In Render env vars, set:
    - `CORS_ORIGINS=https://<your-netlify-site>.netlify.app`
-   - Optional: `USE_TRANSFORMER=false`, `ENABLE_BUNDLED_FALLBACK=true`
+   - Optional: `USE_TRANSFORMER=true`, `ENABLE_BUNDLED_FALLBACK=true`
 
 ### 2) Deploy frontend to Netlify (free)
 
@@ -118,9 +118,13 @@ Copy `.env.example` and customize as needed:
 
 - `CORS_ORIGINS`: comma-separated frontend origins (`*` by default)
 - `CACHE_FILE`: JSON cache path for stale-first startup
-- `USE_TRANSFORMER`: `true/false` to enable transformer sentiment (default `false` for stability)
+- `USE_TRANSFORMER`: `true/false` to enable transformer sentiment (default `true` with VADER fallback)
 - `RSS_REFRESH_MINUTES`: scheduler interval (default `10`)
 - `ENABLE_BUNDLED_FALLBACK`: `true/false` to serve bundled headlines when all live feeds fail
+- `FEED_MAX_COUNTRIES`: how many countries to include in refresh cycle (default `55`)
+- `FEED_COUNTRIES`: optional country allow-list (`US,GB,DE,IN,JP`)
+- `FEED_TIMEOUT_SEC`: per-request timeout for RSS fetches (default `10`)
+- `FEED_INSECURE_SSL`: set `true` only if your host requires insecure SSL handling
 - `VITE_API_BASE_URL`: optional explicit API base URL for frontend
 
 ## API Endpoints
@@ -136,6 +140,6 @@ Copy `.env.example` and customize as needed:
 - First load is stale-safe: cached JSON data is loaded if available.
 - RSS refresh runs every 10 minutes in the background.
 - Frontend polls backend every 5 minutes.
+- Backend now fetches a broad global country set (Americas, Europe, Africa, Middle East, Asia, Oceania) using multi-candidate RSS strategy.
 - If transformer model cannot run, sentiment scoring falls back to VADER automatically.
 - If all live feeds fail (DNS/network), backend serves bundled fallback headlines and reports it in health endpoints.
-# global-mood-tracker

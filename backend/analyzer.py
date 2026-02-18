@@ -14,9 +14,9 @@ LABEL_THRESHOLDS = {
     "very_negative": -0.6,
 }
 
-# Some environments (especially constrained local setups) crash at runtime when torch
-# initializes OpenMP shared memory. Keep transformer opt-in, VADER remains default.
-ENABLE_TRANSFORMER = os.getenv("USE_TRANSFORMER", "false").strip().lower() not in {
+# Some environments (especially constrained local setups) can fail when torch
+# initializes OpenMP shared memory. Keep a runtime switch and fall back to VADER.
+ENABLE_TRANSFORMER = os.getenv("USE_TRANSFORMER", "true").strip().lower() not in {
     "0",
     "false",
     "no",
